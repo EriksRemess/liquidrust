@@ -1,140 +1,158 @@
 # liquidrust kernel module
 
-Out-of-tree HID driver for the Corsair H115i RGB PRO XT device used by the
-Rust application in this repository.
+Read-only HID telemetry for the Corsair H115i RGB PRO XT (`1b1c:0c21`),
+tested on Linux 7.4 x86-64. The driver exposes temperature, RPM and duty
+through hwmon and detailed readings through the HID device's sysfs directory.
+The Rust application can still control the cooler through hidraw.
 
-The module sends the same `0xff` HID command as `src/info.rs`, validates the
-CRC8 byte, and exposes the parsed response through sysfs.
+## Build and test
 
-## Build
-
-```bash
-make -C module
-```
-
-## DKMS install
-
-Install DKMS and matching kernel headers first if needed:
+From the repository root, with the running kernel's headers installed:
 
 ```bash
-sudo apt install dkms linux-headers-$(uname -r)
+make -C module test
+make -C module W=1
 ```
 
-On this machine DKMS already signs modules on build, as shown by the NVIDIA
-DKMS module. In that case no module-specific signing hook is needed.
-
-If you install on a machine where DKMS is not already configured for Secure
-Boot signing, configure DKMS to use your key and certificate:
+The optional integration test boots an isolated guest with a simulated cooler.
+It builds a fresh module and tests concurrency, malformed packets, timeouts,
+hot-unplug and unload. It needs QEMU x86-64, cpio, static libc and a built
+kernel tree containing `arch/x86/boot/bzImage` and `drivers/hid/uhid.ko`.
+The guest needs HID, HIDRAW, hwmon and serial console built in, UHID as a
+module, and must permit unsigned test modules.
 
 ```bash
-sudo install -d /etc/dkms/framework.conf.d
-sudo tee /etc/dkms/framework.conf.d/liquidrust-signing.conf >/dev/null <<'EOF'
-sign_file="/lib/modules/$kernelver/build/scripts/sign-file"
-mok_signing_key="/home/eriks/Development/kernel/keys/signing.key"
-mok_certificate="/home/eriks/Development/kernel/keys/signing.crt"
-EOF
+make -C module test-vm KDIR=/path/to/built/linux-stable
 ```
 
-Install this module as DKMS source:
+## DKMS install or upgrade
+
+Use a root shell in the repository root for installation. Review the four
+source files before installing. DKMS runs build commands from this directory
+during future kernel updates. Use a fresh root-owned directory and do not
+copy local build products or preserve checkout ownership.
+
+If upgrading from 0.2.3 installed with the old copy instructions, first
+verify the old source is trusted, especially `dkms.conf` and `Makefile`.
+DKMS may read that configuration even during removal. Secure the old copy
+before invoking DKMS:
 
 ```bash
-sudo rm -rf /usr/src/liquidrust_hid-0.2.3
-sudo install -d /usr/src/liquidrust_hid-0.2.3
-sudo cp -a module/. /usr/src/liquidrust_hid-0.2.3/
-
-sudo dkms add -m liquidrust_hid -v 0.2.3
-sudo dkms build -m liquidrust_hid -v 0.2.3
-sudo dkms install -m liquidrust_hid -v 0.2.3
+old=/usr/src/liquidrust_hid-0.2.3
+chown -hR root:root "$old"
+chmod -R go-w "$old"
 ```
 
-Load the installed module:
+Install DKMS and matching headers, then stage and build 0.3.0. Stop on any
+error. If the destination already exists, inspect it and check DKMS status
+before proceeding.
 
 ```bash
-sudo rmmod liquidrust_hid 2>/dev/null || true
-sudo modprobe liquidrust_hid
+src=/usr/src/liquidrust_hid-0.3.0
+mkdir -m 0755 "$src" &&
+    install -o root -g root -m 0644 module/Makefile module/dkms.conf \
+        module/liquidrust_hid.c module/liquidrust_protocol.h "$src/" &&
+    dkms add liquidrust_hid/0.3.0 &&
+    dkms build liquidrust_hid/0.3.0 &&
+    dkms install liquidrust_hid/0.3.0
 ```
 
-Check DKMS status:
+DKMS uses its system-wide signing configuration. For Secure Boot, check
+that the signer is trusted by the target kernel before reloading. A local
+`make` build is separate from the installed DKMS module.
 
 ```bash
 dkms status liquidrust_hid
-modinfo liquidrust_hid | grep -E 'filename|signer|sig_key|sig_hashalgo'
+modinfo liquidrust_hid | grep -E '^(filename|version|vermagic|signer|sig_hashalgo):'
 ```
 
-## Load
+Close cooler clients first. For a live upgrade, unload the old driver before
+loading the new one. Rebooting is also an option.
 
 ```bash
-sudo insmod module/liquidrust_hid.ko
+if test -d /sys/module/liquidrust_hid; then
+    modprobe -r liquidrust_hid
+fi
+modprobe liquidrust_hid
+cat /sys/module/liquidrust_hid/version
 ```
 
-If the device is already bound to `hid-generic`, unbind it and bind it to this
-driver:
+The loaded version should be `0.3.0`. Linux 7.4 normally switches the
+device from hid-generic automatically. Check the driver symlink before
+attempting any manual binding.
+
+After verifying the upgrade, retire the old DKMS entry if it is no longer
+needed on **any** installed kernel:
 
 ```bash
-DEV=$(basename /sys/bus/hid/devices/*1B1C:0C21*)
-echo -n "$DEV" | sudo tee /sys/bus/hid/drivers/hid-generic/unbind
-echo -n "$DEV" | sudo tee /sys/bus/hid/drivers/liquidrust_hid/bind
+dkms remove liquidrust_hid/0.2.3 --all
 ```
 
 ## Read measurements
 
+These commands need no elevated privileges:
+
 ```bash
-DEV=/sys/bus/hid/devices/$(basename /sys/bus/hid/devices/*1B1C:0C21*)
-cat "$DEV/measurements"
-cat "$DEV/liquid_temperature_millicelsius"
-cat "$DEV/fan1_speed_rpm"
+for dev in /sys/bus/hid/devices/0003:1B1C:0C21.*; do
+    readlink "$dev/driver"
+    cat "$dev/measurements"
+    cat "$dev/pump_speed_rpm" "$dev/pump_duty_millipercent" "$dev/pump_mode"
+done
+sensors 'liquidrust-*'
 ```
 
-Available attributes:
+| HID attribute | hwmon attribute | Unit |
+| --- | --- | --- |
+| `liquid_temperature_millicelsius` | `temp1_input` | millidegrees Celsius |
+| `fan1_speed_rpm`, `fan2_speed_rpm` | `fan1_input`, `fan2_input` | RPM |
+| `pump_speed_rpm` | `fan3_input` (Pump) | RPM |
+| `fan1_duty_millipercent`, `fan2_duty_millipercent` | `pwm1`, `pwm2` | HID 0..100000, PWM 0..255 |
+| `pump_duty_millipercent` | `pwm3` | HID 0..100000, PWM 0..255 |
+| `pump_mode`, `pump_mode_raw` | same | name and numeric code |
 
-- `measurements`
-- `firmware`
-- `liquid_temperature_millicelsius`
-- `pump_speed_millipercent`
-- `pump_mode`
-- `pump_mode_raw`
-- `fan1_speed_rpm`
-- `fan1_duty_millipercent`
-- `fan2_speed_rpm`
-- `fan2_duty_millipercent`
-- `raw_report`
+The HID device also has `firmware`, `raw_report` and `measurements`.
+In 0.3.0 the summary reports pump speed in RPM and pump duty separately.
+Both devices expose `pump_duty_millipercent` and the compatibility alias
+`pump_speed_millipercent` (74901 means 74.901%). Unknown modes display
+`Unknown`. The driver omits `pwm*_enable` because it cannot determine
+the control method reliably.
 
-The individual numeric files are machine-friendly sysfs values. Percent values
-are scaled by 1000, so `37500` means `37.500%`.
+One sample is cached for one second. The device does not echo the host
+sequence number. To avoid mixing responses with another client, a cache
+miss returns `EBUSY` while hidraw is open. Close long-running hidraw
+clients to resume polling. A missing reply times out after one second
+and an invalid CRC returns `EBADMSG`.
 
 ## lm-sensors
 
-The module also registers a `liquidrust` hwmon device. After loading and
-binding the driver, `sensors` should show:
-
-- `temp1` / `Liquid temperature`
-- `fan1` / `Fan 1`
-- `fan2` / `Fan 2`
-- `pwm1`
-- `pwm2`
-- `pwm3` / pump speed
-
-The `pwm1`, `pwm2`, and `pwm3` hwmon values are scaled for lm-sensors
-percentage display. Use `fan1_duty_millipercent`, `fan2_duty_millipercent`,
-and `pump_speed_millipercent` for exact device values.
-
-Pump mode is not a standard lm-sensors feature, so it is exposed as extra hwmon
-sysfs files:
+Version 0.3.0 uses the Linux hwmon PWM scale (255 means 100%). Some
+lm-sensors 3.6.2 builds divide PWM by two. With such a build, compare
+the default output with the supplied correction after the upgrade:
 
 ```bash
-cat /sys/class/hwmon/hwmon*/pump_mode 2>/dev/null
-cat /sys/class/hwmon/hwmon*/pump_mode_raw 2>/dev/null
+sensors -c /dev/null 'liquidrust-*'
+sensors -c module/liquidrust.conf 'liquidrust-*'
 ```
 
-## Unload
+Only install the correction when needed. From a root shell:
 
 ```bash
-sudo rmmod liquidrust_hid
+install -o root -g root -m 0644 module/liquidrust.conf /etc/sensors.d/liquidrust.conf
 ```
 
-Remove the DKMS installation with:
+Check existing `liquidrust-*` sections in `/etc/sensors.d/` for conflicting
+labels or hidden fans. Remove any old `label pwm3 "Pump speed"` directive.
+Keep the `ignore` lines for unused headers if desired.
+
+## Uninstall
+
+From a root shell, remove the optional sensors configuration if installed,
+then unload and unregister the module:
 
 ```bash
-sudo dkms remove -m liquidrust_hid -v 0.2.3 --all
-sudo rm -rf /usr/src/liquidrust_hid-0.2.3
+modprobe -r liquidrust_hid
+dkms remove liquidrust_hid/0.3.0 --all
 ```
+
+The root-owned sources in `/usr/src/liquidrust_hid-0.3.0` can be archived
+or removed after unregistering.
