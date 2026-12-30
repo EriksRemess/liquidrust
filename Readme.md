@@ -1,13 +1,27 @@
 # liquidrust
 
-A simple Rust application for displaying information and setting RGB colors for the Corsair H115i RGB PRO XT AIO.
+Read telemetry and control the pump, fans and lighting on a Corsair H115i RGB PRO XT.
 
 ### Installation
 
 ```bash
-cargo install liquidrust
+cargo install --path . --locked
 ```
 
+On Linux, read-only commands use the [liquidrust_hid module](module/README.md)
+when it is bound. The app reads one CRC-checked snapshot, cached by the driver
+for up to one second. Without the module, the app reads directly over HID.
+Control commands always require HID access. Close other hidraw clients if
+the module reports that the device is busy.
+
+### Upgrading from 0.2
+
+In version 0.3.0, `pump_speed.value` is the measured speed in RPM.
+For the former percentage reading, use `pump_duty.value`. RPM values are
+integers. Temperature and duty use the module's three-decimal precision.
+The Rust API now returns `Result` for device access, readings and control
+operations. Use `liquidrust::info::read_measurements()` for automatic
+transport selection and `PumpMode::try_from(byte)` to check a mode.
 
 ## Usage
 
@@ -15,6 +29,10 @@ cargo install liquidrust
 liquidrust --info # display information about the device, also default output
 
 liquidrust --json # display information about the device in json format
+
+liquidrust --json | jq '{pump_speed, pump_duty, pump_mode}'
+
+liquidrust --test --info # query the cooler directly over HID
 
 liquidrust --json | jq -r '"\(.liquid_temperature.value)\(.liquid_temperature.units)"' # display liquid temperature
 

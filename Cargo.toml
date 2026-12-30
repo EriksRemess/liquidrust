@@ -1,13 +1,12 @@
 [package]
 name = "liquidrust"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 authors = ["EriksRemess"]
-description = "A simple Rust application for displaying information and setting RGB colors for the Corsair H115i RGB PRO XT AIO."
+description = "Read telemetry and control the pump, fans and lighting on a Corsair H115i RGB PRO XT."
 license = "MIT"
 readme = "Readme.md"
 repository = "https://github.com/EriksRemess/liquidrust"
-homepage = "https://github.com/EriksRemess/liquidrust"
 keywords = ["corsair", "rgb", "liquid", "cooling", "monitoring"]
 categories = ["command-line-utilities", "hardware-support"]
 include = [

@@ -20,9 +20,9 @@ impl FanMode {
   }
 }
 
-pub fn set_fan_mode(device: &HidDevice, percentage: u32) {
-  println!("Setting fan speed to {percentage}%");
-  let pump_mode = pump::get_pump_mode(&device);
+pub fn set_fan_mode(device: &HidDevice, percentage: u32) -> Result<(), String> {
+  // The fan command also sets the pump mode. Never guess it after a failed read.
+  let pump_mode = pump::get_pump_mode(device)?;
   let mut data = [0u8; 60];
   data[0..8].copy_from_slice(&[0x0, 0xff, 0x5, 0xff, 0xff, 0xff, 0xff, 0xff]);
   data[0x1d - 3] = 7;
@@ -33,7 +33,5 @@ pub fn set_fan_mode(device: &HidDevice, percentage: u32) {
     data[FAN_DUTY_OFFSETS[i] as usize] = duty;
   }
   data[pump::PUMP_MODE_OFFSET as usize] = pump_mode.value();
-  let command = 0x14;
-  let feature: u8 = 0b000;
-  write_to_device(device, command, Some(feature), Some(&data));
+  write_to_device(device, 0x14, Some(0), Some(&data))
 }

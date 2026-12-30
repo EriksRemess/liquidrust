@@ -10,7 +10,7 @@ fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (u8, u8, u8) {
   let a = s * f64::min(l, 1.0 - l);
   let f = |n: f64| {
     let k = (n + h / 30.0) % 12.0;
-    l - a * f64::max(-1.0, f64::min(f64::min(k - 3.0, 9.0 - k), 1.0))
+    l - a * f64::min(k - 3.0, 9.0 - k).clamp(-1.0, 1.0)
   };
   let r = (f(0.0) * 255.0).round() as u8;
   let g = (f(8.0) * 255.0).round() as u8;
@@ -71,15 +71,12 @@ pub fn parse_color(color_str: &str) -> Result<u32, String> {
   }
   let mut color_str = color_str.trim_start_matches('#').to_string();
   if color_str.len() == 3 {
-    color_str = color_str
-      .chars()
-      .flat_map(|c| std::iter::repeat(c).take(2))
-      .collect();
+    color_str = color_str.chars().flat_map(|c| [c, c]).collect();
   }
   u32::from_str_radix(&color_str, 16).map_err(|_| "Failed to parse hex color".to_string())
 }
 
-pub fn set_color(device: &HidDevice, color: u32) {
+pub fn set_color(device: &HidDevice, color: u32) -> Result<(), String> {
   let mut data = [0u8; 60];
   let (r, g, b) = u32_to_rgb(color);
   for i in 0..LED_COUNT {
@@ -87,20 +84,24 @@ pub fn set_color(device: &HidDevice, color: u32) {
     data[(i * 3) + 2] = r;
     data[(i * 3) + 3] = b;
   }
-  write_to_device(device, 0b100, None, Some(&data));
+  write_to_device(device, 0b100, None, Some(&data))?;
   sleep(Duration::from_millis(5));
+  Ok(())
 }
 
-pub fn set_colors(device: &HidDevice, colors: Vec<String>) {
+pub fn set_colors(device: &HidDevice, colors: Vec<String>) -> Result<(), String> {
   let mut data = [0u8; 60];
-  let colors = colors;
-  for i in 0..LED_COUNT {
-    let color = parse_color(&colors[i]).unwrap();
+  if colors.len() != LED_COUNT {
+    return Err(format!("Expected {LED_COUNT} LED colors"));
+  }
+  for (i, color) in colors.iter().enumerate() {
+    let color = parse_color(color)?;
     let (r, g, b) = u32_to_rgb(color);
     data[(i * 3) + 1] = g;
     data[(i * 3) + 2] = r;
     data[(i * 3) + 3] = b;
   }
-  write_to_device(device, 0b100, None, Some(&data));
+  write_to_device(device, 0b100, None, Some(&data))?;
   sleep(Duration::from_millis(5));
+  Ok(())
 }
